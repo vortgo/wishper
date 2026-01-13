@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+.venv/
+ENV/
+
+# Logs
+logs/
+*.log
+
+# PID files
+.pids/
+
+# Transcripts (user data)
+server/transcripts/
+
+# IDE & Tools
+.idea/
+.vscode/
+.claude/
+*.swp
+*.swo
+.DS_Store
+
+# whisper.cpp (clone separately)
+whisper.cpp/
+
+# Temp files
+*.tmp
+*.temp
+.cache/

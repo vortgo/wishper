@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Call Transcriber</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>Call Transcriber</h1>
+      <div class="status-indicator">
+        <span id="serverStatus" class="status-dot disconnected"></span>
+        <span id="serverStatusText">Отключено</span>
+      </div>
+    </div>
+
+    <div class="tab-info">
+      <label>Текущая вкладка:</label>
+      <div id="tabTitle" class="tab-title">-</div>
+    </div>
+
+    <div class="timer-display">
+      <span id="timer">00:00</span>
+    </div>
+
+    <div class="settings">
+      <label class="toggle-setting">
+        <input type="checkbox" id="includeMic">
+        <span class="toggle-slider"></span>
+        <span class="toggle-label">Записывать микрофон</span>
+      </label>
+    </div>
+
+    <div class="controls">
+      <button id="startBtn" class="btn btn-start">Начать запись</button>
+      <button id="stopBtn" class="btn btn-stop hidden">Остановить</button>
+    </div>
+
+    <div id="transcriptPreview" class="transcript-preview hidden">
+      <label>Последний текст:</label>
+      <div id="lastTranscript" class="transcript-text"></div>
+    </div>
+
+    <div id="errorMessage" class="error-message hidden"></div>
+
+    <div class="filename-info hidden" id="filenameInfo">
+      <label>Файл:</label>
+      <div id="filename" class="filename"></div>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
