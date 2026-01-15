@@ -10,9 +10,11 @@ let state = {
 let websocket = null;
 let audioQueue = [];  // Buffer audio while disconnected
 const MAX_QUEUE_SIZE = 100;  // Max ~100 seconds of audio
+let keepAliveInterval = null;  // Keep service worker alive
 
 const WS_URL = 'ws://localhost:9847';
 const RECONNECT_INTERVAL = 1000;  // Quick reconnect
+const KEEP_ALIVE_INTERVAL = 20000;  // Send ping every 20 seconds
 const OFFSCREEN_DOCUMENT_PATH = 'offscreen.html';
 
 // Check if offscreen document exists
@@ -79,6 +81,12 @@ function connectWebSocket() {
       websocket = null;
       broadcastState();
 
+      // Stop keep-alive
+      if (keepAliveInterval) {
+        clearInterval(keepAliveInterval);
+        keepAliveInterval = null;
+      }
+
       // Always try to reconnect
       setTimeout(connectWebSocket, RECONNECT_INTERVAL);
     };
@@ -137,6 +145,16 @@ async function startRecording(tabId, title, url, includeMic = false) {
     // Connect to WebSocket
     await connectWebSocket();
 
+    // Start keep-alive to prevent service worker from sleeping
+    if (keepAliveInterval) {
+      clearInterval(keepAliveInterval);
+    }
+    keepAliveInterval = setInterval(() => {
+      if (websocket && websocket.readyState === WebSocket.OPEN) {
+        websocket.send(JSON.stringify({ type: 'ping' }));
+      }
+    }, KEEP_ALIVE_INTERVAL);
+
     // Send start message to server
     websocket.send(JSON.stringify({
       type: 'start',
@@ -153,12 +171,21 @@ async function startRecording(tabId, title, url, includeMic = false) {
     // Setup offscreen document
     await setupOffscreenDocument();
 
+    // Start speaker detection in content script
+    try {
+      await chrome.tabs.sendMessage(tabId, { type: 'start-speaker-detection' });
+      console.log('Speaker detection started');
+    } catch (error) {
+      console.warn('Could not start speaker detection:', error);
+    }
+
     // Start capture in offscreen document
     const response = await chrome.runtime.sendMessage({
       target: 'offscreen',
       type: 'start-capture',
       streamId: streamId,
-      includeMic: includeMic
+      includeMic: includeMic,
+      tabId: tabId  // Pass tabId so offscreen can request speaker info
     });
 
     if (!response.success) {
@@ -182,6 +209,23 @@ async function startRecording(tabId, title, url, includeMic = false) {
 
 async function stopRecording() {
   try {
+    // Stop keep-alive
+    if (keepAliveInterval) {
+      clearInterval(keepAliveInterval);
+      keepAliveInterval = null;
+      console.log('Keep-alive stopped');
+    }
+
+    // Stop speaker detection in content script
+    if (state.tabId) {
+      try {
+        await chrome.tabs.sendMessage(state.tabId, { type: 'stop-speaker-detection' });
+        console.log('Speaker detection stopped');
+      } catch (error) {
+        console.warn('Could not stop speaker detection:', error);
+      }
+    }
+
     // Stop capture in offscreen document
     await chrome.runtime.sendMessage({
       target: 'offscreen',
@@ -223,16 +267,36 @@ async function stopRecording() {
 
 // Message handler
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // Handle request for speaker info from offscreen
+  if (message.type === 'get-speaker-for-chunk') {
+    if (state.tabId) {
+      chrome.tabs.sendMessage(state.tabId, { type: 'get-speaker-for-chunk' })
+        .then(response => sendResponse(response))
+        .catch(error => {
+          console.warn('Failed to get speaker:', error);
+          sendResponse({ speaker: null });
+        });
+      return true; // Keep channel open for async response
+    } else {
+      sendResponse({ speaker: null });
+    }
+    return true;
+  }
+
   // Handle audio data from offscreen document
   if (message.type === 'audio-data') {
+    const audioMessage = {
+      type: 'audio',
+      data: message.data,
+      timestamp: message.timestamp || Date.now(),
+      speaker: message.speaker || null
+    };
+
     if (websocket && websocket.readyState === WebSocket.OPEN) {
-      websocket.send(JSON.stringify({
-        type: 'audio',
-        data: message.data
-      }));
+      websocket.send(JSON.stringify(audioMessage));
     } else if (state.recording) {
       // Buffer audio while disconnected (during active recording)
-      audioQueue.push(message.data);
+      audioQueue.push(audioMessage);
       if (audioQueue.length > MAX_QUEUE_SIZE) {
         audioQueue.shift();  // Remove oldest
         console.warn('Audio queue overflow, dropping oldest chunk');

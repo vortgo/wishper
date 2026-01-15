@@ -79,6 +79,9 @@ class ClientHandler:
                 await self._handle_audio(data)
             elif msg_type == "stop":
                 await self._handle_stop()
+            elif msg_type == "ping":
+                # Keep-alive ping from service worker - respond with pong
+                await self.websocket.send(json.dumps({"type": "pong"}))
             else:
                 logger.warning(f"Unknown message type: {msg_type}")
 
@@ -130,30 +133,45 @@ class ClientHandler:
             if len(audio_bytes) == 0:
                 return
 
+            # Extract metadata
+            speaker = data.get("speaker")
+            chunk_timestamp = data.get("timestamp")
+
             # Process audio with fire-and-forget transcription
             # Callback will be called from thread pool when transcription is ready
-            self.session.process_audio_fast(audio_bytes, self._on_transcription)
+            self.session.process_audio_fast(
+                audio_bytes,
+                self._on_transcription,
+                speaker=speaker,
+                chunk_timestamp=chunk_timestamp
+            )
 
         except Exception as e:
             logger.error(f"Error processing audio: {e}")
 
-    def _on_transcription(self, text: str, timestamp: str):
+    def _on_transcription(self, text: str, timestamp: str, speaker=None):
         """Callback when transcription is ready (called from thread pool)."""
         if self.loop and self.websocket:
             # Schedule coroutine on the event loop from thread
             asyncio.run_coroutine_threadsafe(
-                self._send_transcription(text, timestamp),
+                self._send_transcription(text, timestamp, speaker),
                 self.loop
             )
 
-    async def _send_transcription(self, text: str, timestamp: str):
+    async def _send_transcription(self, text: str, timestamp: str, speaker=None):
         """Send transcription to client."""
         try:
-            await self.websocket.send(json.dumps({
+            message = {
                 "type": "transcript",
                 "text": text,
                 "time": timestamp
-            }))
+            }
+
+            # Add speaker info if available
+            if speaker:
+                message["speaker"] = speaker
+
+            await self.websocket.send(json.dumps(message))
         except Exception as e:
             logger.error(f"Error sending transcription: {e}")
 
@@ -176,11 +194,16 @@ class ClientHandler:
             final_text = self.session.finalize()
 
             if final_text:
-                await self.websocket.send(json.dumps({
+                message = {
                     "type": "transcript",
                     "text": final_text,
                     "time": self.session.get_elapsed_time()
-                }))
+                }
+                # Include last speaker if available
+                if self.session.current_speaker:
+                    message["speaker"] = self.session.current_speaker
+
+                await self.websocket.send(json.dumps(message))
 
             self.session = None
 

@@ -354,6 +354,15 @@ class TranscriptionSession:
         self.silence_frames = 0
         self.frame_duration_ms = 32  # Silero VAD needs exactly 512 samples (32ms at 16kHz)
 
+        # Speaker tracking
+        self.current_speaker = None
+        self.last_speaker = None
+        self.session_start_time = datetime.now()  # For accurate timestamps
+
+        # Timestamp tracking - for accurate audio capture time
+        self.last_chunk_timestamp_ms = None  # Timestamp when audio was captured
+        self.speech_start_timestamp_ms = None  # When current speech segment started
+
         # Load VAD model
         self.vad_model = get_vad_model()
 
@@ -382,12 +391,42 @@ class TranscriptionSession:
         seconds = int(elapsed.total_seconds() % 60)
         return f"{minutes:02d}:{seconds:02d}"
 
-    def process_audio_fast(self, chunk: bytes, on_transcription: TranscriptionCallback = None):
+    def get_timestamp_from_ms(self, timestamp_ms: int) -> str:
+        """Convert absolute timestamp (ms) to session-relative MM:SS format."""
+        if timestamp_ms is None:
+            return self.get_elapsed_time()
+
+        # Convert to session-relative time
+        session_start_ms = int(self.start_time.timestamp() * 1000)
+        elapsed_ms = timestamp_ms - session_start_ms
+
+        # Convert to MM:SS
+        elapsed_seconds = elapsed_ms / 1000
+        minutes = int(elapsed_seconds // 60)
+        seconds = int(elapsed_seconds % 60)
+        return f"{minutes:02d}:{seconds:02d}"
+
+    def process_audio_fast(self, chunk: bytes, on_transcription: TranscriptionCallback = None,
+                          speaker=None, chunk_timestamp=None):
         """
         Process audio chunk without blocking.
         Transcription runs in background and calls on_transcription callback when done.
         Returns immediately.
+
+        Args:
+            chunk: Audio chunk bytes
+            on_transcription: Callback when transcription is ready
+            speaker: Current speaker metadata dict {id, name, platform}
+            chunk_timestamp: Timestamp when audio was captured (ms since epoch)
         """
+        # Update current speaker if provided
+        if speaker:
+            self.current_speaker = speaker
+
+        # Update timestamp - convert to session-relative time
+        if chunk_timestamp:
+            self.last_chunk_timestamp_ms = chunk_timestamp
+
         audio = self.audio_buffer.add_chunk(chunk)
 
         if audio is None or len(audio) == 0:
@@ -409,6 +448,10 @@ class TranscriptionSession:
             speech_prob = self._get_speech_prob(frame)
 
             if speech_prob > CONFIG["vad_threshold"]:
+                # Mark start of speech segment if buffer was empty
+                if len(self.speech_buffer) == 0:
+                    self.speech_start_timestamp_ms = self.last_chunk_timestamp_ms
+
                 self.speech_buffer.append(frame)
                 self.silence_frames = 0
 
@@ -417,33 +460,42 @@ class TranscriptionSession:
                     current_duration_ms = len(self.speech_buffer) * frame_size / CONFIG["sample_rate"] * 1000
                     if current_duration_ms >= CONFIG["max_speech_duration_ms"]:
                         speech_audio = np.concatenate(self.speech_buffer)
+                        speech_timestamp = self.speech_start_timestamp_ms
                         self.speech_buffer = []
                         logger.info(f"[VAD] Force transcribe: {current_duration_ms:.0f}ms of continuous speech")
                         # Fire-and-forget transcription
-                        self._transcribe_async(speech_audio, on_transcription)
+                        self._transcribe_async(speech_audio, on_transcription, speech_timestamp)
             else:
                 self.silence_frames += 1
                 silence_ms = self.silence_frames * self.frame_duration_ms
 
                 if silence_ms >= CONFIG["silence_duration_ms"] and len(self.speech_buffer) > 0:
                     speech_audio = np.concatenate(self.speech_buffer)
+                    speech_timestamp = self.speech_start_timestamp_ms
                     self.speech_buffer = []
 
                     duration_ms = len(speech_audio) / CONFIG["sample_rate"] * 1000
 
                     if duration_ms >= CONFIG["min_speech_duration_ms"]:
                         # Fire-and-forget transcription
-                        self._transcribe_async(speech_audio, on_transcription)
+                        self._transcribe_async(speech_audio, on_transcription, speech_timestamp)
 
-    def _transcribe_async(self, audio: np.ndarray, callback: TranscriptionCallback = None):
+    def _transcribe_async(self, audio: np.ndarray, callback: TranscriptionCallback = None,
+                          speech_timestamp_ms=None):
         """Submit transcription to thread pool (fire-and-forget)."""
         _increment_pending()
 
+        # Capture current speaker and timestamp before submitting to thread pool
+        current_speaker = self.current_speaker
+        capture_timestamp_ms = speech_timestamp_ms
+
         def do_transcribe():
             try:
-                text = self._transcribe(audio)
+                text = self._transcribe(audio, current_speaker, capture_timestamp_ms)
                 if text and callback:
-                    callback(text, self.get_elapsed_time())
+                    # Use captured timestamp for callback
+                    timestamp_str = self.get_timestamp_from_ms(capture_timestamp_ms) if capture_timestamp_ms else self.get_elapsed_time()
+                    callback(text, timestamp_str, current_speaker)
             finally:
                 _decrement_pending()
 
@@ -466,7 +518,7 @@ class TranscriptionSession:
             logger.error(f"VAD error: {e}")
             return 0.0
 
-    def _transcribe(self, audio: np.ndarray) -> Optional[str]:
+    def _transcribe(self, audio: np.ndarray, speaker=None, capture_timestamp_ms=None) -> Optional[str]:
         """Transcribe audio using whisper.cpp."""
         duration_ms = len(audio) / CONFIG["sample_rate"] * 1000
         logger.debug(f"[WHISPER] Starting transcription of {duration_ms:.0f}ms audio")
@@ -480,10 +532,24 @@ class TranscriptionSession:
                 logger.warning(f"[FILTERED:{reason}] {text[:100]}...")
                 return None
 
-            timestamp = self.get_elapsed_time()
-            self.file.write(f"[{timestamp}] {text}\n")
+            # Use capture timestamp if available, otherwise fall back to current time
+            if capture_timestamp_ms:
+                timestamp = self.get_timestamp_from_ms(capture_timestamp_ms)
+            else:
+                timestamp = self.get_elapsed_time()
+
+            # Format output with speaker info
+            if speaker and speaker.get('name'):
+                speaker_name = speaker['name']
+                # Always write speaker name on every line for better readability
+                self.file.write(f"[{timestamp}] {speaker_name}: {text}\n")
+                self.last_speaker = speaker
+            else:
+                # No speaker info - fallback to simple format
+                self.file.write(f"[{timestamp}] {text}\n")
+
             self.file.flush()
-            logger.info(f"[{timestamp}] {text}")
+            logger.info(f"[{timestamp}] {speaker.get('name', 'Unknown') if speaker else 'NoSpeaker'}: {text}")
             return text
         else:
             logger.warning(f"[WHISPER] Empty result for {duration_ms:.0f}ms audio")
@@ -517,7 +583,7 @@ class TranscriptionSession:
 
             # At finalize, transcribe even short phrases (min 500ms)
             if duration_ms >= 500:
-                result = self._transcribe(speech_audio)
+                result = self._transcribe(speech_audio, self.current_speaker, self.speech_start_timestamp_ms)
 
             self.speech_buffer = []
 

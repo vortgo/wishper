@@ -6,12 +6,15 @@ let audioContext = null;
 let tabSourceNode = null;
 let micSourceNode = null;
 let destinationNode = null;
+let recordingTabId = null;
+let currentSpeaker = null;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.target !== 'offscreen') return;
 
   switch (message.type) {
     case 'start-capture':
+      recordingTabId = message.tabId;
       startCapture(message.streamId, message.includeMic)
         .then(() => sendResponse({ success: true }))
         .catch(error => sendResponse({ success: false, error: error.message }));
@@ -88,13 +91,28 @@ async function startCapture(streamId, includeMic = false) {
 
     mediaRecorder.ondataavailable = async (event) => {
       if (event.data.size > 0) {
+        // Get speaker info for this chunk
+        let speaker = null;
+        if (recordingTabId) {
+          try {
+            const response = await chrome.runtime.sendMessage({
+              type: 'get-speaker-for-chunk'
+            });
+            speaker = response ? response.speaker : null;
+          } catch (error) {
+            console.warn('[Offscreen] Could not get speaker:', error);
+          }
+        }
+
         // Convert blob to base64 and send to background
         const reader = new FileReader();
         reader.onload = () => {
           const base64 = reader.result.split(',')[1];
           chrome.runtime.sendMessage({
             type: 'audio-data',
-            data: base64
+            data: base64,
+            timestamp: Date.now(),
+            speaker: speaker
           });
         };
         reader.readAsDataURL(event.data);
@@ -125,6 +143,8 @@ function stopCapture() {
     mediaRecorder.stop();
   }
   mediaRecorder = null;
+  recordingTabId = null;
+  currentSpeaker = null;
 
   if (tabSourceNode) {
     tabSourceNode.disconnect();

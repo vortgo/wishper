@@ -190,6 +190,39 @@ body {
   color: #f87171;
 }
 
+/* Platform and Speaker info */
+.platform-info,
+.speaker-info {
+  margin-bottom: 12px;
+}
+
+.platform-info label,
+.speaker-info label {
+  font-size: 11px;
+  color: #888;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.platform-name,
+.current-speaker {
+  font-size: 13px;
+  color: #ccc;
+  margin-top: 4px;
+  padding: 6px 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+.platform-name {
+  color: #58a6ff;
+}
+
+.current-speaker {
+  color: #4ade80;
+}
+
 /* Toggle switch */
 .settings {
   margin-bottom: 16px;

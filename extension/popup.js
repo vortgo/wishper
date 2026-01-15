@@ -11,8 +11,13 @@ const errorMessage = document.getElementById('errorMessage');
 const filenameInfo = document.getElementById('filenameInfo');
 const filename = document.getElementById('filename');
 const includeMicCheckbox = document.getElementById('includeMic');
+const platformInfo = document.getElementById('platformInfo');
+const platformName = document.getElementById('platformName');
+const speakerInfo = document.getElementById('speakerInfo');
+const currentSpeaker = document.getElementById('currentSpeaker');
 
 let timerInterval = null;
+let speakerUpdateInterval = null;
 
 // Initialize popup
 async function init() {
@@ -29,6 +34,9 @@ async function init() {
   // Get recording state from background
   const state = await chrome.runtime.sendMessage({ type: 'getState' });
   updateUI(state);
+
+  // Get platform info from content script
+  await updatePlatformInfo(tab.id);
 
   // Listen for state updates
   chrome.runtime.onMessage.addListener((message) => {
@@ -75,6 +83,67 @@ function updateUI(state) {
   if (state.connected) {
     hideError();
   }
+
+  // Update speaker monitoring
+  if (state.recording) {
+    startSpeakerMonitoring();
+  } else {
+    stopSpeakerMonitoring();
+  }
+}
+
+async function updatePlatformInfo(tabId) {
+  try {
+    const response = await chrome.tabs.sendMessage(tabId, { type: 'get-platform' });
+
+    if (response && response.detected) {
+      platformName.textContent = response.platform.charAt(0).toUpperCase() + response.platform.slice(1);
+      platformInfo.style.display = 'block';
+    } else {
+      platformName.textContent = '-';
+      platformInfo.style.display = 'none';
+    }
+  } catch (error) {
+    console.log('No platform detected:', error);
+    platformName.textContent = '-';
+    platformInfo.style.display = 'none';
+  }
+}
+
+async function updateSpeaker() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab) return;
+
+    const response = await chrome.tabs.sendMessage(tab.id, { type: 'get-current-speaker' });
+
+    if (response && response.speaker) {
+      currentSpeaker.textContent = response.speaker.name;
+      speakerInfo.style.display = 'block';
+    } else {
+      currentSpeaker.textContent = '-';
+    }
+  } catch (error) {
+    currentSpeaker.textContent = '-';
+  }
+}
+
+function startSpeakerMonitoring() {
+  if (speakerUpdateInterval) return;
+
+  // Update speaker every second
+  speakerUpdateInterval = setInterval(updateSpeaker, 1000);
+  updateSpeaker(); // Initial update
+  speakerInfo.style.display = 'block';
+}
+
+function stopSpeakerMonitoring() {
+  if (speakerUpdateInterval) {
+    clearInterval(speakerUpdateInterval);
+    speakerUpdateInterval = null;
+  }
+  currentSpeaker.textContent = '-';
+  speakerInfo.style.display = 'none';
 }
 
 function startTimer(startTime) {
